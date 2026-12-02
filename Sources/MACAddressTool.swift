@@ -37,8 +37,18 @@ enum SystemTools {
         let error = Pipe()
         process.standardOutput = output
         process.standardError = error
+        let finished = DispatchSemaphore(value: 0)
+        let completion = Once()
+        process.terminationHandler = { _ in
+            completion.run { finished.signal() }
+        }
         try process.run()
-        process.waitUntilExit()
+        if !process.isRunning {
+            completion.run { finished.signal() }
+        }
+        // waitUntilExit on the main thread runs the AppKit run loop. During the
+        // first SwiftUI update that re-enters the view graph and aborts the app.
+        finished.wait()
         let stdout = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         let stderr = String(decoding: error.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         guard process.terminationStatus == 0 else {
@@ -130,7 +140,6 @@ final class AppModel: ObservableObject {
         if let data = UserDefaults.standard.data(forKey: restoreKey) {
             restorePoint = try? JSONDecoder().decode(RestorePoint.self, from: data)
         }
-        refreshInterfaces()
     }
 
     var selectedInterface: NetworkInterface? {
@@ -310,6 +319,20 @@ struct ContentView: View {
         .padding(24)
         .frame(width: 500)
         .fixedSize(horizontal: false, vertical: true)
+        .task { model.refreshInterfaces() }
+    }
+}
+
+private final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fired = false
+
+    func run(_ body: () -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !fired else { return }
+        fired = true
+        body()
     }
 }
 
